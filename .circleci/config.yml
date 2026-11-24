@@ -1,14 +1,99 @@
 version: 2.1
 
-jobs:
-  build:
+orbs:
+  toolkit: https://raw.githubusercontent.com/circleci-functions/toolkit/refs/heads/main/orbs/toolkit.yml
+
+parameters:
+  prerelease:
+    type: boolean
+    default: false
+    description: >-
+      Publish this branch as a pre-release instead of running the full suite
+      (see RELEASE.md). Set it when triggering a pipeline from the UI.
+
+executors:
+  go:
     docker:
       - image: cimg/go:1.26
+
+jobs:
+  test:
+    executor: go
     steps:
       - checkout
-      - run: go version
+      - restore_cache:
+          keys:
+            - setup-postgres-go-{{ checksum "go.sum" }}-
+            - setup-postgres-go-
+      - run: task lint
+      # A release is the only thing that runs `task publish`, so a missing task
+      # would otherwise surface at release time.
+      - run: task lint-tasks
+      - run: task test
+      - store_test_results:
+          path: test-results
+      - save_cache:
+          key: setup-postgres-go-{{ checksum "go.sum" }}-{{ epoch }}
+          paths:
+            - ~/.cache/go-build
+            - ~/go/pkg/mod
+
+  # Cross-compiles setup-postgres into ./dist, as `publish` is about to.
+  build:
+    executor: go
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - setup-postgres-go-{{ checksum "go.sum" }}-
+            - setup-postgres-go-
+      - run: task dry-run
+      - persist_to_workspace:
+          root: .
+          paths:
+            - dist
 
 workflows:
-  build:
+  test-publish:
+    when:
+      not: << pipeline.parameters.prerelease >>
     jobs:
+      - test
       - build
+      - toolkit/release-pr:
+          name: release-pr
+          executor: go
+          cache-prefix: setup-postgres-go
+          # One at a time, so two pushes can't race to rewrite release/next.
+          serial-group: << pipeline.project.slug >>/release-pr
+          requires: &release-requires
+            - test
+            - build
+          context: [github-release]
+          filters:
+            branches:
+              only: main
+      - toolkit/publish:
+          name: publish
+          executor: go
+          cache-prefix: setup-postgres-go
+          serial-group: << pipeline.project.slug >>/publish
+          requires: *release-requires
+          context: [functions-publisher, github-release]
+          filters:
+            branches:
+              only: main
+
+  # Triggered by hand, so it skips the smoke jobs: the pre-release is what gets
+  # tested. Only maintainers can publish one.
+  prerelease:
+    when: << pipeline.parameters.prerelease >>
+    jobs:
+      - test
+      - build
+      - toolkit/publish-prerelease:
+          name: publish-prerelease
+          executor: go
+          cache-prefix: setup-postgres-go
+          requires: [test, build]
+          context: [functions-prerelease]
