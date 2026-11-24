@@ -1,2 +1,97 @@
 # setup-postgres
-A CircleCI function to set up PostgreSQL
+
+A CircleCI function that starts a PostgreSQL server for the rest of the job. It installs the
+version you ask for, waits until the server accepts connections, runs your seed files, and
+exports `DATABASE_URL`.
+
+```yaml
+functions:
+  setup-postgres: github.com/circleci-functions/setup-postgres@v0.1.0
+
+jobs:
+  test:
+    docker:
+      - image: cimg/node:22.12
+    steps:
+      - checkout
+      - setup-postgres:
+          with:
+            version: "17"
+            database: app_test
+            seed: db/schema.sql,db/seed.sql
+      - run: npm test
+```
+
+`circleci function add setup-postgres` adds the `functions:` entry for the latest version.
+
+Later steps get:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5432/app_test` |
+| `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | The same connection, so `psql` and most drivers need no arguments |
+
+`psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`, `createdb` and `dropdb` are on
+`PATH`, matching the server's version.
+
+## Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `version` | newest release | A major (`"17"`) or a minor (`"17.6"`) version. Quote it, so YAML keeps it a string. Pin it, so a new PostgreSQL release doesn't change your job. |
+| `port` | `5432` | TCP port to listen on, on `127.0.0.1`. |
+| `user` | `postgres` | Superuser to create. |
+| `password` | `postgres` | Superuser password. |
+| `database` | `postgres` | Database to create and put in the URL. |
+| `seed` | | SQL files to run once the server is up, in order, comma- or newline-separated. Each runs with `psql -v ON_ERROR_STOP=1`, so the step fails at the first error. `psql` meta-commands such as `\copy` work. |
+| `settings` | | Server settings as `name=value`, comma- or newline-separated, e.g. `max_connections=200`. |
+| `env-var` | `DATABASE_URL` | Name of the variable the URL is exported as. |
+| `timeout` | `60s` | How long to wait for the server to accept connections. |
+| `cache` | `true` | Keep the PostgreSQL download in the job cache. |
+| `install-dir` | `~/.cache/setup-postgres` | Where PostgreSQL is unpacked and the server keeps its data. As root, `/opt/setup-postgres`. |
+| `download-url` | | A GitHub repository publishing the same builds, for a fork or mirror. |
+
+### Speed over durability
+
+The data goes away with the job, so the server runs with `fsync`, `synchronous_commit` and
+`full_page_writes` off, which makes writes much faster. To turn them back on, set them
+with `settings`, e.g. `settings: fsync=on`.
+
+### More than one server
+
+Give each one its own port and URL variable. The `PG*` variables describe whichever started last.
+
+```yaml
+- setup-postgres:
+    with:
+      version: "17"
+- setup-postgres:
+    with:
+      version: "14"
+      port: 5433
+      env-var: LEGACY_DATABASE_URL
+```
+
+## Where PostgreSQL comes from
+
+Builds come from [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries),
+which publishes the same PostgreSQL build for every platform below. Each download is checked
+against the SHA-256 published beside it. The builds include the contrib extensions
+(`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest), but not PostGIS or pgvector.
+
+## Caching
+
+The download is saved to the job cache once and restored on later runs. The server's data is
+never cached: each job starts with an empty cluster and your seed files. Set `cache: false` to
+download every time.
+
+## Platforms
+
+Linux (glibc and musl), macOS and Windows, on amd64 and arm64. It works on the Docker, machine,
+macOS and Windows executors, with no Docker daemon or `sudo` needed.
+
+PostgreSQL won't run as root. When the job runs as root, as many Docker Hub images do, the
+server runs as a `postgres` user, which the function creates if the image has none.
+
+The server listens on `127.0.0.1` only, so it is reachable from later steps in the same job but
+not from service containers.
