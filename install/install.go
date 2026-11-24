@@ -1,0 +1,301 @@
+// Package install downloads, verifies and unpacks a PostgreSQL build.
+package install
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/circleci-functions/toolkit/archive"
+	"github.com/circleci-functions/toolkit/download"
+	"github.com/circleci-functions/toolkit/sdk"
+
+	"github.com/circleci-functions/setup-postgres/pgversion"
+)
+
+// DefaultRepoURL publishes PostgreSQL builds for every platform this function
+// supports, each with a .sha256 beside it.
+const DefaultRepoURL = "https://github.com/theseus-rs/postgresql-binaries"
+
+// completeMarker is written once a build is fully unpacked, so a half-finished
+// unpack is never mistaken for an install.
+const completeMarker = ".setup-postgres-complete"
+
+// Target returns the build's platform name (a Rust target triple). Linux
+// builds come for both glibc and musl, so musl picks between them.
+func Target(goos, goarch string, musl bool) (string, error) {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
+	if arch == "" {
+		return "", fmt.Errorf("PostgreSQL builds are not available for %s/%s; supported: amd64 and arm64 on linux, darwin and windows", goos, goarch)
+	}
+	switch goos {
+	case "linux":
+		if musl {
+			return arch + "-unknown-linux-musl", nil
+		}
+		return arch + "-unknown-linux-gnu", nil
+	case "darwin":
+		return arch + "-apple-darwin", nil
+	case "windows":
+		return arch + "-pc-windows-msvc", nil
+	}
+	return "", fmt.Errorf("PostgreSQL builds are not available for %s/%s; supported: amd64 and arm64 on linux, darwin and windows", goos, goarch)
+}
+
+// HostTarget is Target for the running machine.
+func HostTarget() (string, error) {
+	return Target(runtime.GOOS, runtime.GOARCH, runtime.GOOS == "linux" && isMusl())
+}
+
+// isMusl reports whether this Linux uses musl, as Alpine does, by looking for
+// musl's dynamic loader.
+func isMusl() bool {
+	matches, _ := filepath.Glob("/lib/ld-musl-*.so.1")
+	return len(matches) > 0
+}
+
+// Build is one PostgreSQL build for one platform.
+type Build struct {
+	Version pgversion.Version
+	Target  string
+	RepoURL string
+}
+
+func (b Build) name() string {
+	return fmt.Sprintf("postgresql-%s-%s", b.Version.Tag(), b.Target)
+}
+
+// URL is where the build's archive is published.
+func (b Build) URL() string {
+	return fmt.Sprintf("%s/releases/download/%s/%s.tar.gz", strings.TrimSuffix(b.RepoURL, "/"), b.Version.Tag(), b.name())
+}
+
+// Dir is where the build is unpacked under installDir.
+func (b Build) Dir(installDir string) string {
+	return filepath.Join(installDir, b.name())
+}
+
+// BinDir holds the build's executables once unpacked under installDir.
+func (b Build) BinDir(installDir string) string {
+	return filepath.Join(b.Dir(installDir), "bin")
+}
+
+// Installed reports whether the build is fully unpacked under installDir.
+func (b Build) Installed(installDir string) bool {
+	_, err := os.Stat(filepath.Join(b.Dir(installDir), completeMarker))
+	return err == nil
+}
+
+// CachedOptions configures EnsureCached.
+type CachedOptions struct {
+	InstallDir string
+	NoCache    bool
+	// CacheNonce partitions the cache. Only tests set it, so a run cannot
+	// restore an earlier run's build.
+	CacheNonce string
+}
+
+// EnsureCached makes the build available under InstallDir: as already
+// unpacked, restored from the job cache, or downloaded (and then saved to the
+// cache). A cache failure never fails the install.
+func EnsureCached(ctx context.Context, client *sdk.Client, b Build, opts CachedOptions) error {
+	if b.Installed(opts.InstallDir) {
+		fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s already installed at %s\n", b.Version.PostgreSQL(), b.Dir(opts.InstallDir))
+		return nil
+	}
+	key := cacheKey(b, opts.CacheNonce)
+	if !opts.NoCache {
+		_, err := client.RestoreCache(ctx, []string{key}, sdk.WithStepName("Restoring PostgreSQL cache"))
+		sdk.LogCacheErr("restore", err)
+		if err == nil && b.Installed(opts.InstallDir) {
+			fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s restored from cache\n", b.Version.PostgreSQL())
+			return nil
+		}
+	}
+
+	if err := Install(ctx, b, opts.InstallDir); err != nil {
+		return err
+	}
+	if !opts.NoCache {
+		sdk.LogCacheErr("save", client.SaveCache(ctx, key, []string{b.Dir(opts.InstallDir)},
+			sdk.WithStepName("Saving PostgreSQL cache")))
+	}
+	return nil
+}
+
+// cacheKey names the cache entry for b. The v1 leaves room to change what's
+// cached without colliding with old entries.
+func cacheKey(b Build, nonce string) string {
+	key := fmt.Sprintf("setup-postgres-v1-%s-%s", sdk.OSArch(), b.name())
+	if nonce != "" {
+		key += "-" + nonce
+	}
+	return key
+}
+
+// Install downloads b, checks it against the .sha256 published beside it, and
+// unpacks it to b.Dir(installDir).
+func Install(ctx context.Context, b Build, installDir string) error {
+	fmt.Fprintf(os.Stderr, "setup-postgres: downloading %s\n", b.URL())
+	if err := os.MkdirAll(installDir, 0o750); err != nil {
+		return err
+	}
+	want, err := fetchChecksum(ctx, b.URL()+".sha256")
+	if err != nil {
+		return err
+	}
+
+	// A directory of its own, so whatever the downloader lays out under it
+	// goes when the install is done.
+	tmp, err := os.MkdirTemp(installDir, ".download-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	dl, err := download.NewDownloader(ctx, 30*time.Minute, tmp)
+	if err != nil {
+		return fmt.Errorf("create downloader: %w", err)
+	}
+	archivePath, err := dl.Download(ctx, b.URL(), 0o600)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", b.URL(), err)
+	}
+
+	if err := verifySHA256(archivePath, want); err != nil {
+		return fmt.Errorf("verify %s: %w", b.URL(), err)
+	}
+
+	dest := b.Dir(installDir)
+	staging := dest + ".partial"
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
+	if err := extract(archivePath, staging, b.name()+"/"); err != nil {
+		_ = os.RemoveAll(staging)
+		return fmt.Errorf("unpack %s: %w", b.URL(), err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, completeMarker), nil, 0o600); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	return os.Rename(staging, dest)
+}
+
+// fetchChecksum reads a sha256sum-style file: the hex digest, then the name.
+func fetchChecksum(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch checksum: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("fetch checksum: GET %s: %s", url, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", fmt.Errorf("fetch checksum: %w", err)
+	}
+	fields := strings.Fields(string(body))
+	if len(fields) == 0 || len(fields[0]) != sha256.Size*2 {
+		return "", fmt.Errorf("fetch checksum: %s holds no sha256 digest", url)
+	}
+	return strings.ToLower(fields[0]), nil
+}
+
+func verifySHA256(path, want string) error {
+	f, err := os.Open(path) //nolint:gosec // a path this package downloaded to
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("sha256 is %s, want %s", got, want)
+	}
+	return nil
+}
+
+// extract unpacks a .tar.gz into dest, dropping prefix (the archive's top
+// directory) from every entry and refusing any that would land outside dest.
+func extract(archivePath, dest, prefix string) error {
+	f, err := os.Open(archivePath) //nolint:gosec // a path this package downloaded to
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rel, ok := strings.CutPrefix(hdr.Name, prefix)
+		if !ok || rel == "" {
+			continue
+		}
+		if err := extractEntry(tr, hdr, dest, rel); err != nil {
+			return err
+		}
+	}
+}
+
+// extractEntry writes one archive entry to dest/rel.
+func extractEntry(r io.Reader, hdr *tar.Header, dest, rel string) error {
+	root := filepath.Clean(dest) + string(os.PathSeparator)
+	inside := func(p string) bool {
+		return strings.HasPrefix(filepath.Clean(p)+string(os.PathSeparator), root)
+	}
+	target := filepath.Join(dest, filepath.FromSlash(rel)) //nolint:gosec // G305: checked by inside below
+	if !inside(target) {
+		return fmt.Errorf("entry %q is outside the archive", hdr.Name)
+	}
+	// Directories stay readable by others: as root, the server runs as a user
+	// of its own, which has to load these files.
+	switch hdr.Typeflag {
+	case tar.TypeDir:
+		return os.MkdirAll(target, 0o755) //nolint:gosec // see above
+	case tar.TypeReg:
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // see above
+			return err
+		}
+		return archive.WriteFile(target, r, os.FileMode(hdr.Mode).Perm())
+	case tar.TypeSymlink:
+		if filepath.IsAbs(hdr.Linkname) || !inside(filepath.Join(filepath.Dir(target), hdr.Linkname)) { //nolint:gosec // G305: this is the check
+			return fmt.Errorf("link %q points outside the archive", hdr.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // see above
+			return err
+		}
+		return os.Symlink(hdr.Linkname, target)
+	}
+	return nil
+}
