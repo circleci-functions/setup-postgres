@@ -10,11 +10,76 @@ parameters:
     description: >-
       Publish this branch as a pre-release instead of running the full suite
       (see RELEASE.md). Set it when triggering a pipeline from the UI.
+  postgres-version:
+    type: string
+    default: ""
+    description: >-
+      PostgreSQL version for the acceptance and smoke tests to ask for. Empty
+      asks for the newest release, as a step without a version does.
 
 executors:
   go:
     docker:
       - image: cimg/go:1.26
+  # No PostgreSQL and no Go, running as a user of its own.
+  base:
+    docker:
+      - image: cimg/base:stable
+  # Runs as root, which PostgreSQL refuses, so the server needs a user made.
+  root:
+    docker:
+      - image: buildpack-deps:bookworm-curl
+  # musl rather than glibc, as root, with BusyBox's adduser.
+  alpine:
+    docker:
+      - image: alpine:3.22
+  machine:
+    machine:
+      image: ubuntu-2404:current
+  macos:
+    macos:
+      xcode: "16.4.0"
+  windows:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: bash.exe -eo pipefail
+    resource_class: windows.medium
+
+commands:
+  smoke:
+    description: >-
+      Start a real server with the packaged setup-postgres, seed it, and
+      connect to it the way a later step would.
+
+      Everything runs from the workspace, so the executor needs no Go and no
+      checkout: the suite is a cross-compiled test binary, and test2json and
+      gotestsum turn its output into the JUnit CircleCI collects.
+    parameters:
+      platform:
+        type: string
+        description: The os/arch whose artifacts to run, e.g. linux/amd64.
+      ext:
+        type: string
+        default: ""
+        description: Executable suffix for the platform.
+    steps:
+      - run:
+          name: Start, seed and connect to PostgreSQL
+          command: |
+            mkdir -p test-results
+            ./dist/tools/<< parameters.platform >>/gotestsum<< parameters.ext >> \
+              --junitfile test-results/smoke.xml \
+              --format standard-verbose \
+              --raw-command -- \
+              ./dist/tools/<< parameters.platform >>/test2json<< parameters.ext >> \
+                -p acceptance \
+                ./dist/acceptance/<< parameters.platform >>/acceptance<< parameters.ext >> \
+                -test.v=test2json -test.run TestAcceptance_
+          environment:
+            SETUP_POSTGRES_BINARY: ./dist/setup-postgres/<< parameters.platform >>/setup-postgres<< parameters.ext >>
+            SETUP_POSTGRES_ACCEPTANCE_VERSION: << pipeline.parameters.postgres-version >>
+      - store_test_results:
+          path: test-results
 
 jobs:
   test:
@@ -38,7 +103,8 @@ jobs:
             - ~/.cache/go-build
             - ~/go/pkg/mod
 
-  # Cross-compiles setup-postgres into ./dist, as `publish` is about to.
+  # Cross-compiles setup-postgres into ./dist and persists it to the
+  # workspace, so the smoke jobs exercise exactly what `publish` will ship.
   build:
     executor: go
     steps:
@@ -48,10 +114,83 @@ jobs:
             - setup-postgres-go-{{ checksum "go.sum" }}-
             - setup-postgres-go-
       - run: task dry-run
+      - run: task build-acceptance
+      - run: task build-tools
       - persist_to_workspace:
           root: .
           paths:
             - dist
+
+  # Real downloads, a real server and the job's real cache.
+  acceptance:
+    executor: go
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - setup-postgres-go-{{ checksum "go.sum" }}-
+            - setup-postgres-go-
+      - run:
+          name: Run acceptance tests
+          command: task acceptance
+          environment:
+            SETUP_POSTGRES_ACCEPTANCE_VERSION: << pipeline.parameters.postgres-version >>
+            # The job's own cache rather than the in-memory stand-in, so the
+            # cache round-trip is the real thing.
+            TOOLKIT_CACHE_MODE: live
+      - store_test_results:
+          path: test-results
+
+  # Each runs the packaged suite against the packaged binary. `task
+  # smoke-local` reproduces the Linux ones in a container.
+  bare-smoke:
+    executor: base
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-root:
+    executor: root
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-alpine:
+    executor: alpine
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-machine:
+    executor: machine
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-macos:
+    executor: macos
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: darwin/arm64
+
+  smoke-windows:
+    executor: windows
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: windows/amd64
+          ext: ".exe"
 
 workflows:
   test-publish:
@@ -60,6 +199,19 @@ workflows:
     jobs:
       - test
       - build
+      - acceptance
+      - bare-smoke:
+          requires: [build]
+      - smoke-root:
+          requires: [build]
+      - smoke-alpine:
+          requires: [build]
+      - smoke-machine:
+          requires: [build]
+      - smoke-macos:
+          requires: [build]
+      - smoke-windows:
+          requires: [build]
       - toolkit/release-pr:
           name: release-pr
           executor: go
@@ -68,7 +220,13 @@ workflows:
           serial-group: << pipeline.project.slug >>/release-pr
           requires: &release-requires
             - test
-            - build
+            - acceptance
+            - bare-smoke
+            - smoke-root
+            - smoke-alpine
+            - smoke-machine
+            - smoke-macos
+            - smoke-windows
           context: [github-release]
           filters:
             branches:
