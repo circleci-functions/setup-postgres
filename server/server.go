@@ -110,7 +110,7 @@ func Start(ctx context.Context, o Options) error {
 	deadline := time.Now().Add(o.Timeout)
 	secs := strconv.Itoa(int(math.Ceil(o.Timeout.Seconds())))
 	start := exec.CommandContext(ctx, o.bin("pg_ctl"), "start", "-D", o.DataDir(), "-l", o.LogFile(), "-w", "-t", secs)
-	if err := run(start, o, acct); err != nil {
+	if err := runDetached(start, o, acct); err != nil {
 		return fmt.Errorf("start PostgreSQL: %w%s", err, logTail(o.LogFile()))
 	}
 	if err := waitForConnection(ctx, o, "postgres", deadline); err != nil {
@@ -254,6 +254,34 @@ func run(cmd *exec.Cmd, o Options, acct *account) error {
 		cmd.Dir = o.RunDir
 	}
 	return cmd.Run()
+}
+
+// runDetached runs a command that leaves a server running, with its output
+// in a file rather than on o.Out. On Windows, pg_ctl passes the handles it
+// inherited on to the server, so a server started with this step's output
+// would hold that open and the step would never finish.
+func runDetached(cmd *exec.Cmd, o Options, acct *account) error {
+	path := filepath.Join(o.RunDir, "pg_ctl.out")
+	f, err := os.Create(path) //nolint:gosec // in the run directory this package made
+	if err != nil {
+		return err
+	}
+	defer os.Remove(path)
+	defer f.Close()
+	if err := acct.chown(path); err != nil {
+		return err
+	}
+	cmd.Stdout = f
+	cmd.Stderr = f
+	if acct != nil {
+		acct.apply(cmd)
+		cmd.Dir = o.RunDir
+	}
+	runErr := cmd.Run()
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		_, _ = io.Copy(o.Out, f)
+	}
+	return runErr
 }
 
 // logTail returns the end of the server log, for an error to carry.
