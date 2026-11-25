@@ -4,8 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,30 +21,30 @@ import (
 	"github.com/circleci-functions/toolkit/sdk/sdktest"
 	"gotest.tools/v3/assert"
 
+	"github.com/circleci-functions/setup-postgres/musl"
 	"github.com/circleci-functions/setup-postgres/pgversion"
 )
 
 func TestTarget(t *testing.T) {
 	tests := []struct {
 		goos, goarch string
-		musl         bool
 		want         string
 	}{
-		{"linux", "amd64", false, "x86_64-unknown-linux-gnu"},
-		{"linux", "arm64", true, "aarch64-unknown-linux-musl"},
-		{"darwin", "arm64", false, "aarch64-apple-darwin"},
-		{"darwin", "amd64", false, "x86_64-apple-darwin"},
-		{"windows", "amd64", false, "x86_64-pc-windows-msvc"},
+		{"linux", "amd64", "x86_64-unknown-linux-musl"},
+		{"linux", "arm64", "aarch64-unknown-linux-musl"},
+		{"darwin", "arm64", "aarch64-apple-darwin"},
+		{"darwin", "amd64", "x86_64-apple-darwin"},
+		{"windows", "amd64", "x86_64-pc-windows-msvc"},
 	}
 	for _, tt := range tests {
-		got, err := Target(tt.goos, tt.goarch, tt.musl)
+		got, err := Target(tt.goos, tt.goarch)
 		assert.NilError(t, err)
 		assert.Equal(t, got, tt.want)
 	}
 
-	_, err := Target("linux", "s390x", false)
+	_, err := Target("linux", "s390x")
 	assert.ErrorContains(t, err, "not available for linux/s390x")
-	_, err = Target("freebsd", "amd64", false)
+	_, err = Target("freebsd", "amd64")
 	assert.ErrorContains(t, err, "not available for freebsd/amd64")
 }
 
@@ -80,12 +84,16 @@ func tarball(t *testing.T, entries ...entry) []byte {
 // release serves archive as b's asset, with checksum as its .sha256 (the
 // archive's real digest when empty), and counts the archive downloads.
 func release(t *testing.T, archive []byte, checksum string) (Build, *int) {
+	return releaseFor(t, "aarch64-apple-darwin", archive, checksum)
+}
+
+func releaseFor(t *testing.T, target string, archive []byte, checksum string) (Build, *int) {
 	t.Helper()
 	if checksum == "" {
 		sum := sha256.Sum256(archive)
 		checksum = hex.EncodeToString(sum[:])
 	}
-	b := Build{Version: pgversion.Version{Major: 17, Minor: 6, Build: 0}, Target: "x86_64-unknown-linux-gnu"}
+	b := Build{Version: pgversion.Version{Major: 17, Minor: 6, Build: 0}, Target: target}
 	downloads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -103,7 +111,7 @@ func release(t *testing.T, archive []byte, checksum string) (Build, *int) {
 	return b, &downloads
 }
 
-const top = "postgresql-17.6.0-x86_64-unknown-linux-gnu/"
+const top = "postgresql-17.6.0-aarch64-apple-darwin/"
 
 func TestInstall(t *testing.T) {
 	b, _ := release(t, tarball(t,
@@ -190,4 +198,64 @@ func TestEnsureCached_NoCache(t *testing.T) {
 	assert.NilError(t, EnsureCached(t.Context(), s.Client, b, opts))
 	assert.Equal(t, *downloads, 2)
 	assert.Equal(t, len(s.Cache.SavedKeys()), 0)
+}
+
+// elfWithInterp returns the start of a 64-bit ELF executable with a PT_INTERP
+// segment, enough for debug/elf to read.
+func elfWithInterp(t *testing.T, interp string) string {
+	t.Helper()
+	seg := append([]byte(interp), 0)
+	var b bytes.Buffer
+	b.Write([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	le := binary.LittleEndian
+	for _, v := range []any{
+		uint16(2), uint16(62), uint32(1), uint64(0), uint64(64), uint64(0), uint32(0),
+		uint16(64), uint16(56), uint16(1), uint16(0), uint16(0), uint16(0),
+		uint32(3), uint32(4), uint64(120), uint64(0), uint64(0), uint64(len(seg)), uint64(len(seg)), uint64(1),
+	} {
+		assert.NilError(t, binary.Write(&b, le, v))
+	}
+	b.Write(seg)
+	return b.String()
+}
+
+func TestInstall_LinuxBuildGetsItsMuslLoader(t *testing.T) {
+	const linuxTop = "postgresql-17.6.0-x86_64-unknown-linux-musl/"
+	b, _ := releaseFor(t, "x86_64-unknown-linux-musl", tarball(t,
+		entry{name: linuxTop + "bin/psql", body: elfWithInterp(t, "/lib/ld-musl-x86_64.so.1")},
+	), "")
+	var fetched string
+	fetchLoader = func(_ context.Context, arch, dest string) error {
+		fetched = arch
+		return os.WriteFile(dest, []byte("loader"), 0o755)
+	}
+	t.Cleanup(func() { fetchLoader = musl.Fetch })
+	dir := t.TempDir()
+
+	assert.NilError(t, Install(t.Context(), b, dir))
+
+	assert.Equal(t, fetched, "x86_64")
+	got, err := os.ReadFile(filepath.Join(b.Dir(dir), "musl", "ld-musl-x86_64.so.1"))
+	assert.NilError(t, err)
+	assert.Equal(t, string(got), "loader")
+	f, err := elf.Open(filepath.Join(b.BinDir(dir), "psql"))
+	assert.NilError(t, err)
+	defer f.Close()
+	interp := make([]byte, f.Progs[0].Filesz)
+	_, err = f.Progs[0].ReadAt(interp, 0)
+	assert.NilError(t, err)
+	assert.Equal(t, string(bytes.TrimRight(interp, "\x00")), musl.Interp)
+}
+
+func TestInstall_LinuxBuildFailsWithoutItsLoader(t *testing.T) {
+	const linuxTop = "postgresql-17.6.0-x86_64-unknown-linux-musl/"
+	b, _ := releaseFor(t, "x86_64-unknown-linux-musl", tarball(t,
+		entry{name: linuxTop + "bin/psql", body: elfWithInterp(t, "/lib/ld-musl-x86_64.so.1")},
+	), "")
+	fetchLoader = func(context.Context, string, string) error { return errors.New("offline") }
+	t.Cleanup(func() { fetchLoader = musl.Fetch })
+	dir := t.TempDir()
+
+	assert.ErrorContains(t, Install(t.Context(), b, dir), "offline")
+	assert.Assert(t, !b.Installed(dir))
 }

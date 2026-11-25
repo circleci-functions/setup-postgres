@@ -21,6 +21,7 @@ import (
 	"github.com/circleci-functions/toolkit/download"
 	"github.com/circleci-functions/toolkit/sdk"
 
+	"github.com/circleci-functions/setup-postgres/musl"
 	"github.com/circleci-functions/setup-postgres/pgversion"
 )
 
@@ -32,19 +33,18 @@ const DefaultRepoURL = "https://github.com/theseus-rs/postgresql-binaries"
 // unpack is never mistaken for an install.
 const completeMarker = ".setup-postgres-complete"
 
-// Target returns the build's platform name (a Rust target triple). Linux
-// builds come for both glibc and musl, so musl picks between them.
-func Target(goos, goarch string, musl bool) (string, error) {
+// Target returns the build's platform name (a Rust target triple). On Linux
+// it is always the musl build: the glibc ones need a newer glibc than many
+// images have, while the musl one runs anywhere once it has its loader (see
+// package musl).
+func Target(goos, goarch string) (string, error) {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
 	if arch == "" {
 		return "", fmt.Errorf("PostgreSQL builds are not available for %s/%s; supported: amd64 and arm64 on linux, darwin and windows", goos, goarch)
 	}
 	switch goos {
 	case "linux":
-		if musl {
-			return arch + "-unknown-linux-musl", nil
-		}
-		return arch + "-unknown-linux-gnu", nil
+		return arch + "-unknown-linux-musl", nil
 	case "darwin":
 		return arch + "-apple-darwin", nil
 	case "windows":
@@ -55,14 +55,7 @@ func Target(goos, goarch string, musl bool) (string, error) {
 
 // HostTarget is Target for the running machine.
 func HostTarget() (string, error) {
-	return Target(runtime.GOOS, runtime.GOARCH, runtime.GOOS == "linux" && isMusl())
-}
-
-// isMusl reports whether this Linux uses musl, as Alpine does, by looking for
-// musl's dynamic loader.
-func isMusl() bool {
-	matches, _ := filepath.Glob("/lib/ld-musl-*.so.1")
-	return len(matches) > 0
+	return Target(runtime.GOOS, runtime.GOARCH)
 }
 
 // Build is one PostgreSQL build for one platform.
@@ -91,6 +84,22 @@ func (b Build) BinDir(installDir string) string {
 	return filepath.Join(b.Dir(installDir), "bin")
 }
 
+// muslArch is the musl architecture name for a Linux build, and "" for
+// any other.
+func (b Build) muslArch() string {
+	arch, ok := strings.CutSuffix(b.Target, "-unknown-linux-musl")
+	if !ok {
+		return ""
+	}
+	return arch
+}
+
+// loaderPath is where a Linux build keeps its copy of the musl loader, so the
+// job cache carries it along with the rest.
+func (b Build) loaderPath(dir string) string {
+	return filepath.Join(dir, "musl", "ld-musl-"+b.muslArch()+".so.1")
+}
+
 // Installed reports whether the build is fully unpacked under installDir.
 func (b Build) Installed(installDir string) bool {
 	_, err := os.Stat(filepath.Join(b.Dir(installDir), completeMarker))
@@ -112,7 +121,7 @@ type CachedOptions struct {
 func EnsureCached(ctx context.Context, client *sdk.Client, b Build, opts CachedOptions) error {
 	if b.Installed(opts.InstallDir) {
 		fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s already installed at %s\n", b.Version.PostgreSQL(), b.Dir(opts.InstallDir))
-		return nil
+		return activate(b, opts.InstallDir)
 	}
 	key := cacheKey(b, opts.CacheNonce)
 	if !opts.NoCache {
@@ -120,7 +129,7 @@ func EnsureCached(ctx context.Context, client *sdk.Client, b Build, opts CachedO
 		sdk.LogCacheErr("restore", err)
 		if err == nil && b.Installed(opts.InstallDir) {
 			fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s restored from cache\n", b.Version.PostgreSQL())
-			return nil
+			return activate(b, opts.InstallDir)
 		}
 	}
 
@@ -131,7 +140,16 @@ func EnsureCached(ctx context.Context, client *sdk.Client, b Build, opts CachedO
 		sdk.LogCacheErr("save", client.SaveCache(ctx, key, []string{b.Dir(opts.InstallDir)},
 			sdk.WithStepName("Saving PostgreSQL cache")))
 	}
-	return nil
+	return activate(b, opts.InstallDir)
+}
+
+// activate does what an unpacked build needs on each machine before it runs:
+// for Linux, putting its musl loader where its executables look for it.
+func activate(b Build, installDir string) error {
+	if b.muslArch() == "" {
+		return nil
+	}
+	return musl.Install(b.loaderPath(b.Dir(installDir)), b.muslArch())
 }
 
 // cacheKey names the cache entry for b. The v1 leaves room to change what's
@@ -185,6 +203,10 @@ func Install(ctx context.Context, b Build, installDir string) error {
 		_ = os.RemoveAll(staging)
 		return fmt.Errorf("unpack %s: %w", b.URL(), err)
 	}
+	if err := prepareMusl(ctx, b, staging); err != nil {
+		_ = os.RemoveAll(staging)
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(staging, completeMarker), nil, 0o600); err != nil {
 		return err
 	}
@@ -193,6 +215,32 @@ func Install(ctx context.Context, b Build, installDir string) error {
 	}
 	return os.Rename(staging, dest)
 }
+
+// prepareMusl gives a Linux build unpacked in dir its own musl loader, and
+// points its executables at the place activate will put it.
+func prepareMusl(ctx context.Context, b Build, dir string) error {
+	if b.muslArch() == "" {
+		return nil
+	}
+	loader := b.loaderPath(dir)
+	if err := os.MkdirAll(filepath.Dir(loader), 0o755); err != nil { //nolint:gosec // read by the server's user too
+		return err
+	}
+	if err := fetchLoader(ctx, b.muslArch(), loader); err != nil {
+		return err
+	}
+	n, err := musl.Patch(filepath.Join(dir, "bin"))
+	if err != nil {
+		return fmt.Errorf("point PostgreSQL at its musl loader: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("found no musl executables in %s", filepath.Join(dir, "bin"))
+	}
+	return nil
+}
+
+// fetchLoader is musl.Fetch, swapped out by tests that serve a fake build.
+var fetchLoader = musl.Fetch
 
 // fetchChecksum reads a sha256sum-style file: the hex digest, then the name.
 func fetchChecksum(ctx context.Context, url string) (string, error) {

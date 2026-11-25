@@ -75,9 +75,13 @@ Give each one its own port and URL variable. The `PG*` variables describe whiche
 ## Where PostgreSQL comes from
 
 Builds come from [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries),
-which publishes the same PostgreSQL build for every platform below. Each download is checked
-against the SHA-256 published beside it. The builds include the contrib extensions
-(`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest), but not PostGIS or pgvector.
+and each download is checked against the SHA-256 published beside it. The builds include the
+contrib extensions (`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest), but not PostGIS
+or pgvector.
+
+On Linux the function uses the musl build, which runs on any image, whatever C library it has.
+It brings musl's loader with it, taken from an Alpine release whose checksums are pinned, and
+puts it at `/tmp/setup-pg-musl-1.2.5`.
 
 ## Caching
 
@@ -87,8 +91,9 @@ download every time.
 
 ## Platforms
 
-Linux (glibc and musl), macOS and Windows, on amd64 and arm64. It works on the Docker, machine,
-macOS and Windows executors, with no Docker daemon or `sudo` needed.
+Linux, macOS and Windows, on amd64 and arm64, on the Docker, machine, macOS and Windows
+executors. It doesn't depend on the image: no particular distribution, C library, CA
+certificates, Docker daemon or `sudo`.
 
 PostgreSQL won't run as root. When the job runs as root, as many Docker Hub images do, the
 server runs as a `postgres` user, which the function creates if the image has none.
