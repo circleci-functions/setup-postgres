@@ -273,10 +273,11 @@ func runDetached(cmd *exec.Cmd, o Options, acct *account) error {
 	}
 	cmd.Stdout = f
 	cmd.Stderr = f
-	if acct != nil {
-		acct.apply(cmd)
-		cmd.Dir = o.RunDir
-	}
+	acct.apply(cmd)
+	// The server keeps the directory it starts in open, and on Windows an open
+	// directory can't be deleted, so it starts in its own rather than the
+	// job's.
+	cmd.Dir = o.RunDir
 	runErr := cmd.Run()
 	if _, err := f.Seek(0, io.SeekStart); err == nil {
 		_, _ = io.Copy(o.Out, f)

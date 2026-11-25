@@ -151,9 +151,14 @@ func (c *cli) build(ctx context.Context) (install.Build, error) {
 	return install.Build{Version: v, Target: target, RepoURL: repo}, nil
 }
 
+// installDir is absolute, since the server starts in a directory of its own.
 func (c *cli) installDir() string {
 	if c.InstallDir != "" {
-		return expandHome(c.InstallDir)
+		dir := expandHome(c.InstallDir)
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
+		return dir
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		return "/opt/setup-postgres"
