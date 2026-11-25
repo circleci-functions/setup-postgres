@@ -21,14 +21,15 @@ executors:
   go:
     docker:
       - image: cimg/go:1.26
-  # No PostgreSQL and no Go, running as a user of its own.
+  # Ubuntu 20.04: an older glibc than PostgreSQL's glibc builds need, running
+  # as a user of its own, with no PostgreSQL and no Go.
   base:
     docker:
       - image: cimg/base:stable
-  # Runs as root, which PostgreSQL refuses, so the server needs a user made.
+  # A bare image: root, which PostgreSQL refuses, and no CA certificates.
   root:
     docker:
-      - image: buildpack-deps:bookworm-curl
+      - image: ubuntu:22.04
   # musl rather than glibc, as root, with BusyBox's adduser.
   alpine:
     docker:

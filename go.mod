@@ -5,6 +5,8 @@ go 1.26.4
 require (
 	github.com/alecthomas/kong v1.15.0
 	github.com/circleci-functions/toolkit v0.5.0
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261123192653-4dc4fb521066
+	gotest.tools/v3 v3.5.2
 )
 
 require (
@@ -250,7 +252,6 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gotest.tools/gotestsum v1.13.0 // indirect
-	gotest.tools/v3 v3.5.2 // indirect
 	honnef.co/go/tools v0.7.0 // indirect
 	mvdan.cc/gofumpt v0.9.2 // indirect
 	mvdan.cc/unparam v0.0.0-20251027182757-5beb8c8f8f15 // indirect

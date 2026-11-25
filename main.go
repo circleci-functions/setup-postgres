@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
+	// Root certificates for images that ship none, such as a bare ubuntu or
+	// debian. Used only when the system has no roots of its own.
+	_ "golang.org/x/crypto/x509roots/fallback"
 
 	"github.com/circleci-functions/toolkit/bashenv"
 	"github.com/circleci-functions/toolkit/functionyaml"
