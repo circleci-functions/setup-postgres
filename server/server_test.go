@@ -16,6 +16,13 @@ func TestURL_EscapesCredentials(t *testing.T) {
 	assert.Equal(t, o.URL(), "postgresql://app:p%40ss%2Fw%3Ard@127.0.0.1:5433/app_test")
 }
 
+func TestURL_Trusted(t *testing.T) {
+	o := Options{Port: 5432, User: "app", Database: "app"}
+	assert.Equal(t, o.URL(), "postgresql://app@127.0.0.1:5432/app")
+	_, ok := o.Env()["PGPASSWORD"]
+	assert.Assert(t, !ok)
+}
+
 func TestEnv(t *testing.T) {
 	o := Options{Port: 5432, User: "postgres", Password: "secret", Database: "postgres"}
 	assert.DeepEqual(t, o.Env(), map[string]string{

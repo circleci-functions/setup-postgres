@@ -261,6 +261,30 @@ func stopAtCleanup(t *testing.T, installDir string, port int) {
 	})
 }
 
+// TestAcceptance_Trusted checks a server with no password takes connections
+// that give none, as clients written for a trust-auth service container do.
+func TestAcceptance_Trusted(t *testing.T) {
+	s, run := sandbox(t)
+	port := freePort(t)
+	installDir := installRoot(t, s.InstallDir)
+	stopAtCleanup(t, installDir, port)
+
+	out, err := run(t,
+		"--version", acceptanceVersion(),
+		"--port", strconv.Itoa(port),
+		"--user", "app",
+		"--password", "",
+		"--database", "app",
+		"--install-dir", installDir,
+		"--bin-dir", s.BinDir,
+		"--cache-nonce", s.CacheKeyNonce,
+	)
+	assert.NilError(t, err, "got: %s", out)
+	url := laterStepVars(t, s.BashEnv, nil, "DATABASE_URL")["DATABASE_URL"]
+	assert.Equal(t, url, "postgresql://app@127.0.0.1:"+strconv.Itoa(port)+"/app")
+	assert.Equal(t, queryURL(t, installDir, url, "select current_user"), "app")
+}
+
 // TestAcceptance_OldLinuxBuildFailsEarly checks a version whose Linux build
 // needs system libraries is refused before anything is downloaded, with a
 // version that works named instead.
