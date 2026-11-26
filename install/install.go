@@ -352,6 +352,28 @@ func exists(ctx context.Context, url string) (bool, error) {
 	return false, fmt.Errorf("check %s: %s", url, resp.Status)
 }
 
+// hardLink makes target the same file as from, or a copy of it on a
+// filesystem without hard links.
+func hardLink(from, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // read by the server's user too
+		return err
+	}
+	_ = os.Remove(target)
+	if err := os.Link(from, target); err == nil {
+		return nil
+	}
+	f, err := os.Open(from) //nolint:gosec // inside the archive, checked by the caller
+	if err != nil {
+		return fmt.Errorf("link %s: %w", target, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return archive.WriteFile(target, f, info.Mode().Perm())
+}
+
 // fetchChecksum reads a sha256sum-style file: the hex digest, then the name.
 func fetchChecksum(ctx context.Context, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -420,14 +442,15 @@ func extract(archivePath, dest, prefix string) error {
 		if !ok || rel == "" {
 			continue
 		}
-		if err := extractEntry(tr, hdr, dest, rel); err != nil {
+		if err := extractEntry(tr, hdr, dest, prefix, rel); err != nil {
 			return err
 		}
 	}
 }
 
-// extractEntry writes one archive entry to dest/rel.
-func extractEntry(r io.Reader, hdr *tar.Header, dest, rel string) error {
+// extractEntry writes one archive entry to dest/rel. prefix is the archive's
+// top directory, which a hard link's target names too.
+func extractEntry(r io.Reader, hdr *tar.Header, dest, prefix, rel string) error {
 	root := filepath.Clean(dest) + string(os.PathSeparator)
 	inside := func(p string) bool {
 		return strings.HasPrefix(filepath.Clean(p)+string(os.PathSeparator), root)
@@ -454,6 +477,15 @@ func extractEntry(r io.Reader, hdr *tar.Header, dest, rel string) error {
 			return err
 		}
 		return os.Symlink(hdr.Linkname, target)
+	case tar.TypeLink:
+		// A hard link to a file earlier in the archive. The time zone data
+		// is mostly these: Etc/UTC is UTC, Europe/London is GB-Eire.
+		src, ok := strings.CutPrefix(hdr.Linkname, prefix)
+		from := filepath.Join(dest, filepath.FromSlash(src)) //nolint:gosec // G305: checked by inside
+		if !ok || !inside(from) {
+			return fmt.Errorf("link %q points outside the archive", hdr.Name)
+		}
+		return hardLink(from, target)
 	}
 	return nil
 }

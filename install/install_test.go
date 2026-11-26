@@ -50,7 +50,7 @@ func TestTarget(t *testing.T) {
 
 type entry struct {
 	name, body, link string
-	dir              bool
+	dir, hard        bool
 }
 
 func tarball(t *testing.T, entries ...entry) []byte {
@@ -63,6 +63,9 @@ func tarball(t *testing.T, entries ...entry) []byte {
 		switch {
 		case e.dir:
 			hdr.Typeflag = tar.TypeDir
+		case e.hard:
+			hdr.Typeflag = tar.TypeLink
+			hdr.Linkname = e.link
 		case e.link != "":
 			hdr.Typeflag = tar.TypeSymlink
 			hdr.Linkname = e.link
@@ -295,4 +298,31 @@ func TestCheckSelfContained(t *testing.T) {
 	// Other platforms are not checked at all.
 	mac := Build{Version: pgversion.Version{Major: 13, Minor: 5, Build: 3}, Target: "aarch64-apple-darwin", RepoURL: "http://127.0.0.1:1/o/r"}
 	assert.NilError(t, CheckSelfContained(t.Context(), mac, available))
+}
+
+func TestInstall_HardLinks(t *testing.T) {
+	b, _ := release(t, tarball(t,
+		entry{name: top + "share/timezone/UTC", body: "TZif"},
+		entry{name: top + "share/timezone/Etc/UTC", link: top + "share/timezone/UTC", hard: true},
+	), "")
+	dir := t.TempDir()
+
+	assert.NilError(t, Install(t.Context(), b, dir))
+
+	got, err := os.ReadFile(filepath.Join(b.Dir(dir), "share", "timezone", "Etc", "UTC"))
+	assert.NilError(t, err)
+	assert.Equal(t, string(got), "TZif")
+}
+
+func TestInstall_RejectsAHardLinkOutsideTheArchive(t *testing.T) {
+	for name, target := range map[string]string{
+		"other top dir": "elsewhere/etc/passwd",
+		"climbs out":    top + "../../etc/passwd",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := release(t, tarball(t, entry{name: top + "share/x", link: target, hard: true}), "")
+			err := Install(t.Context(), b, t.TempDir())
+			assert.ErrorContains(t, err, "outside the archive")
+		})
+	}
 }

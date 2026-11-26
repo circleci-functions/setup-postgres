@@ -80,6 +80,13 @@ func TestAcceptance_Smoke(t *testing.T) {
 		assert.Equal(t, got, "pg_partman,pgcrypto")
 	})
 
+	// JDBC clients send the JVM's zone, such as Etc/UTC, which the time zone
+	// data holds as a hard link.
+	t.Run("KnowsTheTimeZones", func(t *testing.T) {
+		got := query(t, installDir, vars, "select count(*) from pg_timezone_names where name in ('Etc/UTC', 'Europe/London')")
+		assert.Equal(t, got, "2")
+	})
+
 	t.Run("ConnectsWithTheURL", func(t *testing.T) {
 		got := queryURL(t, installDir, vars["DATABASE_URL"], "select current_database()")
 		assert.Equal(t, got, "app_test")
