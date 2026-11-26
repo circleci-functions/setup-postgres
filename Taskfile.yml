@@ -123,6 +123,30 @@ tasks:
                 -test.v=test2json -test.run TestAcceptance_Smoke
           '
 
+  update-pg-partman:
+    desc: >-
+      Rebuild the bundled pg_partman from an upstream release (VERSION, e.g.
+      5.5.1), the way its Makefile does with NO_BGW=1: the SQL scripts only,
+      without the optional background worker.
+    requires:
+      vars: [VERSION]
+    cmds:
+      - |
+        set -eu
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL "https://github.com/pgpartman/pg_partman/archive/refs/tags/v{{.VERSION}}.tar.gz" \
+          | tar xz -C "$tmp" --strip-components 1
+        grep -q "default_version = '{{.VERSION}}'" "$tmp/pg_partman.control"
+        dest=extensions/pg_partman
+        rm -f "$dest"/*.sql
+        # The Makefile's $(wildcard ...) order: each directory in turn, its
+        # files sorted bytewise.
+        for d in types tables functions procedures; do
+          LC_ALL=C ls "$tmp/sql/$d"/*.sql | LC_ALL=C sort
+        done | xargs cat > "$dest/pg_partman--{{.VERSION}}.sql"
+        cp "$tmp/pg_partman.control" "$tmp/LICENSE.txt" "$dest/"
+
   ci:
     desc: Run everything CI runs (lint + test + dry-run)
     cmds:

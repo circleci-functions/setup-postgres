@@ -48,6 +48,7 @@ JDBC URL keeps it; set `env-var` to get this one under another name.
 | `password` | `postgres` | Superuser password. Set it to `""` for none: every local connection is then trusted, as with `POSTGRES_HOST_AUTH_METHOD: trust`. |
 | `database` | `postgres` | Database to create and put in the URL. |
 | `seed` | | SQL files to run once the server is up, in order, comma- or newline-separated. Each runs with `psql -v ON_ERROR_STOP=1`, so the step fails at the first error. `psql` meta-commands such as `\copy` work. |
+| `extensions` | | Extensions to make available to `CREATE EXTENSION`, comma- or newline-separated. PostgreSQL's contrib extensions always are; `pg_partman` needs listing here. |
 | `settings` | | Server settings as `name=value`, comma- or newline-separated, e.g. `max_connections=200`. |
 | `env-var` | `DATABASE_URL` | Name of the variable the URL is exported as. |
 | `pg-env` | `false` | Also export the `PG*` variables. They change the defaults for every libpq client in the job, so they're off unless asked for. |
@@ -82,8 +83,24 @@ the `PG*` variables describe whichever exported them last.
 
 Builds come from [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries),
 and each download is checked against the SHA-256 published beside it. The builds include the
-contrib extensions (`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest), but not PostGIS
-or pgvector.
+contrib extensions (`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest).
+
+## Extensions
+
+The contrib extensions are always there to `CREATE EXTENSION`. The function also bundles
+[pg_partman](https://github.com/pgpartman/pg_partman) 5.5.1 (PostgreSQL 14 and later), installed
+when listed in `extensions`:
+
+```yaml
+- setup-postgres:
+    with:
+      version: "17"
+      extensions: pg_partman
+```
+
+It's pg_partman's SQL only, without its optional background worker, so call
+`partman.run_maintenance()` yourself when a test needs new partitions. `pg_cron`, PostGIS and
+pgvector are compiled extensions and aren't available yet; asking for one fails the step.
 
 On Linux the function uses the musl build, which runs on any image, whatever C library it has.
 It brings musl's loader with it, taken from an Alpine release whose checksums are pinned, and
