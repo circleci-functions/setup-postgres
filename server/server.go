@@ -50,23 +50,34 @@ func (o Options) LogFile() string { return filepath.Join(o.RunDir, "postgres.log
 func (o Options) URL() string {
 	u := url.URL{
 		Scheme: "postgresql",
-		User:   url.UserPassword(o.User, o.Password),
+		User:   userinfo(o.User, o.Password),
 		Host:   net.JoinHostPort(Host, strconv.Itoa(o.Port)),
 		Path:   "/" + o.Database,
 	}
 	return u.String()
 }
 
+// userinfo leaves the password out of a URL for a trusted server.
+func userinfo(user, password string) *url.Userinfo {
+	if password == "" {
+		return url.User(user)
+	}
+	return url.UserPassword(user, password)
+}
+
 // Env is the libpq environment that connects to Database, so psql and most
 // drivers need no arguments.
 func (o Options) Env() map[string]string {
-	return map[string]string{
+	env := map[string]string{
 		"PGHOST":     Host,
 		"PGPORT":     strconv.Itoa(o.Port),
 		"PGUSER":     o.User,
-		"PGPASSWORD": o.Password,
 		"PGDATABASE": o.Database,
 	}
+	if o.Password != "" {
+		env["PGPASSWORD"] = o.Password
+	}
+	return env
 }
 
 func (o Options) bin(name string) string {
@@ -119,24 +130,31 @@ func Start(ctx context.Context, o Options) error {
 	return createDatabase(ctx, o)
 }
 
+// initdb creates the cluster. With a password, every connection must give
+// it; without one, every local connection is trusted, as a service container
+// with POSTGRES_HOST_AUTH_METHOD=trust allows.
 func initdb(ctx context.Context, o Options, acct *account) error {
-	pwfile := filepath.Join(o.RunDir, "pwfile")
-	if err := os.WriteFile(pwfile, []byte(o.Password+"\n"), 0o600); err != nil {
-		return err
-	}
-	defer os.Remove(pwfile)
-	if err := acct.chown(pwfile); err != nil {
-		return err
-	}
-
-	cmd := exec.CommandContext(ctx, o.bin("initdb"),
+	args := []string{
 		"-D", o.DataDir(),
 		"-U", o.User,
-		"--pwfile", pwfile,
-		"--auth", "scram-sha-256",
 		"-E", "UTF8",
 		"--locale", "C",
-	)
+	}
+	if o.Password == "" {
+		args = append(args, "--auth", "trust")
+	} else {
+		pwfile := filepath.Join(o.RunDir, "pwfile")
+		if err := os.WriteFile(pwfile, []byte(o.Password+"\n"), 0o600); err != nil {
+			return err
+		}
+		defer os.Remove(pwfile)
+		if err := acct.chown(pwfile); err != nil {
+			return err
+		}
+		args = append(args, "--pwfile", pwfile, "--auth", "scram-sha-256")
+	}
+
+	cmd := exec.CommandContext(ctx, o.bin("initdb"), args...)
 	if err := run(cmd, o, acct); err != nil {
 		return fmt.Errorf("initdb: %w", err)
 	}

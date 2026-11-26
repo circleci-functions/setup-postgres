@@ -45,7 +45,7 @@ JDBC URL keeps it; set `env-var` to get this one under another name.
 | `version` | newest release | A major (`"17"`) or a minor (`"17.6"`) version. Quote it, so YAML keeps it a string. Pin it, so a new PostgreSQL release doesn't change your job. |
 | `port` | `5432` | TCP port to listen on, on `127.0.0.1`. |
 | `user` | `postgres` | Superuser to create. |
-| `password` | `postgres` | Superuser password. |
+| `password` | `postgres` | Superuser password. Set it to `""` for none: every local connection is then trusted, as with `POSTGRES_HOST_AUTH_METHOD: trust`. |
 | `database` | `postgres` | Database to create and put in the URL. |
 | `seed` | | SQL files to run once the server is up, in order, comma- or newline-separated. Each runs with `psql -v ON_ERROR_STOP=1`, so the step fails at the first error. `psql` meta-commands such as `\copy` work. |
 | `settings` | | Server settings as `name=value`, comma- or newline-separated, e.g. `max_connections=200`. |

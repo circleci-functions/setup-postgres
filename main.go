@@ -44,7 +44,7 @@ type cli struct {
 	Version  string `help:"PostgreSQL version: a major (\"17\"), a minor (\"17.6\"), or empty for the newest release. Quote it, so YAML keeps it a string." default:"" example:"17"`
 	Port     int    `help:"TCP port to listen on, on 127.0.0.1." default:"5432"`
 	User     string `help:"Name of the superuser to create." default:"postgres"`
-	Password string `help:"Password for the superuser." default:"postgres"`
+	Password string `help:"Password for the superuser. Set it to an empty string for no password at all: every local connection is then trusted, as with POSTGRES_HOST_AUTH_METHOD=trust." default:"postgres"`
 	Database string `help:"Database to create, and to connect to in the exported URL." default:"postgres" example:"app_test"`
 	Seed     string `help:"SQL files to run against the database once it is up, in order, comma- or newline-separated. Run with psql, which stops at the first error." default:"" example:"db/schema.sql,db/seed.sql"`
 	Settings string `help:"Server settings as name=value, comma- or newline-separated, e.g. max_connections=200. fsync, synchronous_commit and full_page_writes are off unless set here." default:""`
