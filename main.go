@@ -148,7 +148,11 @@ func (c *cli) build(ctx context.Context) (install.Build, error) {
 		return install.Build{}, err
 	}
 	fmt.Fprintf(os.Stderr, "setup-postgres: version %q resolved to build %s\n", c.Version, v.Tag())
-	return install.Build{Version: v, Target: target, RepoURL: repo}, nil
+	b := install.Build{Version: v, Target: target, RepoURL: repo}
+	if err := install.CheckSelfContained(ctx, b, available); err != nil {
+		return install.Build{}, err
+	}
+	return b, nil
 }
 
 // installDir is absolute, since the server starts in a directory of its own.

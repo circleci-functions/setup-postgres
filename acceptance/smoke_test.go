@@ -225,3 +225,17 @@ func stopAtCleanup(t *testing.T, installDir string, port int) {
 		_ = exec.Command(matches[0], "stop", "-D", data, "-m", "immediate").Run()
 	})
 }
+
+// TestAcceptance_OldLinuxBuildFailsEarly checks a version whose Linux build
+// needs system libraries is refused before anything is downloaded, with a
+// version that works named instead.
+func TestAcceptance_OldLinuxBuildFailsEarly(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux builds can need system libraries")
+	}
+	s, run := sandbox(t)
+	out, err := run(t, "--version", "13", "--install-dir", s.InstallDir, "--bin-dir", s.BinDir)
+	assert.Assert(t, err != nil, "expected a failure, got: %s", out)
+	assert.Assert(t, strings.Contains(out, "has no Linux build that runs without system libraries"), out)
+	assert.Assert(t, !strings.Contains(out, "downloading"), out)
+}

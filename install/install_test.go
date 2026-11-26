@@ -259,3 +259,40 @@ func TestInstall_LinuxBuildFailsWithoutItsLoader(t *testing.T) {
 	assert.ErrorContains(t, Install(t.Context(), b, dir), "offline")
 	assert.Assert(t, !b.Installed(dir))
 }
+
+// manifests serves a .manifest.json for the given tags' Linux builds only.
+func manifests(t *testing.T, tags ...string) string {
+	t.Helper()
+	have := map[string]bool{}
+	for _, tag := range tags {
+		have["/o/r/releases/download/"+tag+"/postgresql-"+tag+"-x86_64-unknown-linux-musl.tar.gz.manifest.json"] = true
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, r.Method, http.MethodHead)
+		if !have[r.URL.Path] {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/o/r"
+}
+
+func TestCheckSelfContained(t *testing.T) {
+	available := []pgversion.Version{{Major: 13, Minor: 5, Build: 3}, {Major: 13, Minor: 23, Build: 0}, {Major: 14, Minor: 10, Build: 3}, {Major: 14, Minor: 25, Build: 0}, {Major: 17, Minor: 6, Build: 1}}
+	repo := manifests(t, "14.25.0", "17.6.1")
+	linux := func(v pgversion.Version) Build {
+		return Build{Version: v, Target: "x86_64-unknown-linux-musl", RepoURL: repo}
+	}
+
+	assert.NilError(t, CheckSelfContained(t.Context(), linux(pgversion.Version{Major: 17, Minor: 6, Build: 1}), available))
+
+	err := CheckSelfContained(t.Context(), linux(pgversion.Version{Major: 14, Minor: 10, Build: 3}), available)
+	assert.ErrorContains(t, err, `PostgreSQL 14.10 has no Linux build that runs without system libraries; PostgreSQL 14.25 does: set version to "14.25"`)
+
+	err = CheckSelfContained(t.Context(), linux(pgversion.Version{Major: 13, Minor: 5, Build: 3}), available)
+	assert.ErrorContains(t, err, "PostgreSQL 13.5 has no Linux build that runs without system libraries; use a newer major version (14 or later)")
+
+	// Other platforms are not checked at all.
+	mac := Build{Version: pgversion.Version{Major: 13, Minor: 5, Build: 3}, Target: "aarch64-apple-darwin", RepoURL: "http://127.0.0.1:1/o/r"}
+	assert.NilError(t, CheckSelfContained(t.Context(), mac, available))
+}
