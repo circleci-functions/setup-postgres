@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -298,6 +299,57 @@ func makeInstallDir(installDir string) error {
 		return err
 	}
 	return os.Chmod(installDir, 0o755) //nolint:gosec // see above
+}
+
+// manifestURL is published beside every build that bundles the libraries
+// it needs. Older builds, all of PostgreSQL 13 and early minors of 14, have
+// none, and on Linux need OpenSSL and Kerberos built for musl, which only
+// Alpine has.
+func (b Build) manifestURL() string {
+	return b.URL() + ".manifest.json"
+}
+
+// CheckSelfContained fails early, naming a version that would work, when a
+// Linux build is one that needs libraries from the system. Other platforms'
+// builds are always self-contained.
+func CheckSelfContained(ctx context.Context, b Build, available []pgversion.Version) error {
+	if b.muslArch() == "" {
+		return nil
+	}
+	ok, err := exists(ctx, b.manifestURL())
+	if err != nil || ok {
+		return err
+	}
+	msg := fmt.Sprintf("PostgreSQL %s has no Linux build that runs without system libraries", b.Version.PostgreSQL())
+	newest, rerr := pgversion.Resolve(strconv.Itoa(b.Version.Major), available)
+	if rerr == nil && newest != b.Version {
+		alt := b
+		alt.Version = newest
+		if ok, err := exists(ctx, alt.manifestURL()); err == nil && ok {
+			return fmt.Errorf("%s; PostgreSQL %s does: set version to %q", msg, newest.PostgreSQL(), newest.PostgreSQL())
+		}
+	}
+	return fmt.Errorf("%s; use a newer major version (14 or later)", msg)
+}
+
+// exists reports whether url answers a HEAD request with 200.
+func exists(ctx context.Context, url string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("check %s: %w", url, err)
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, fmt.Errorf("check %s: %s", url, resp.Status)
 }
 
 // fetchChecksum reads a sha256sum-style file: the hex digest, then the name.
