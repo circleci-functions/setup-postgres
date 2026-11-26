@@ -301,6 +301,34 @@ func TestAcceptance_Trusted(t *testing.T) {
 	assert.Equal(t, queryURL(t, installDir, url, "select current_user"), "app")
 }
 
+// TestAcceptance_PgPartman4 checks pg_partman@4 serves code written for the
+// 4.x API, which 5.0 removed.
+func TestAcceptance_PgPartman4(t *testing.T) {
+	s, run := sandbox(t)
+	seed := filepath.Join(t.TempDir(), "seed.sql")
+	assert.NilError(t, os.WriteFile(seed, []byte(
+		"create schema partman;\n"+
+			"create extension pg_partman schema partman;\n"+
+			"create table events (id bigint, created_at timestamp not null) partition by range (created_at);\n"+
+			"select partman.create_parent('public.events', 'created_at', 'native', 'daily');\n"), 0o600))
+	port := freePort(t)
+	installDir := installRoot(t, s.InstallDir)
+	stopAtCleanup(t, installDir, port)
+
+	out, err := run(t,
+		"--version", acceptanceVersion(),
+		"--port", strconv.Itoa(port),
+		"--extensions", "pg_partman@4",
+		"--seed", seed,
+		"--install-dir", installDir,
+		"--bin-dir", s.BinDir,
+		"--cache-nonce", s.CacheKeyNonce,
+	)
+	assert.NilError(t, err, "got: %s", out)
+	url := laterStepVars(t, s.BashEnv, nil, "DATABASE_URL")["DATABASE_URL"]
+	assert.Equal(t, queryURL(t, installDir, url, "select extversion from pg_extension where extname = 'pg_partman'"), "4.7.4")
+}
+
 // TestAcceptance_OldLinuxBuildFailsEarly checks a version whose Linux build
 // needs system libraries is refused before anything is downloaded, with a
 // version that works named instead.

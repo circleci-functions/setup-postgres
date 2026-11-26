@@ -48,7 +48,7 @@ JDBC URL keeps it; set `env-var` to get this one under another name.
 | `password` | `postgres` | Superuser password. Set it to `""` for none: every local connection is then trusted, as with `POSTGRES_HOST_AUTH_METHOD: trust`. |
 | `database` | `postgres` | Database to create and put in the URL. |
 | `seed` | | SQL files to run once the server is up, in order, comma- or newline-separated. Each runs with `psql -v ON_ERROR_STOP=1`, so the step fails at the first error. `psql` meta-commands such as `\copy` work. |
-| `extensions` | | Extensions to make available to `CREATE EXTENSION`, comma- or newline-separated. PostgreSQL's contrib extensions always are; `pg_partman` needs listing here. |
+| `extensions` | | Extensions to make available to `CREATE EXTENSION`, comma- or newline-separated. PostgreSQL's contrib extensions always are; `pg_partman` needs listing here; `pg_partman@4` picks its 4.x API. |
 | `settings` | | Server settings as `name=value`, comma- or newline-separated, e.g. `max_connections=200`. |
 | `env-var` | `DATABASE_URL` | Name of the variable the URL is exported as. |
 | `pg-env` | `false` | Also export the `PG*` variables. They change the defaults for every libpq client in the job, so they're off unless asked for. |
@@ -88,8 +88,7 @@ contrib extensions (`pgcrypto`, `uuid-ossp`, `pg_trgm`, `hstore` and the rest).
 ## Extensions
 
 The contrib extensions are always there to `CREATE EXTENSION`. The function also bundles
-[pg_partman](https://github.com/pgpartman/pg_partman) 5.5.1 (PostgreSQL 14 and later), installed
-when listed in `extensions`:
+[pg_partman](https://github.com/pgpartman/pg_partman), installed when listed in `extensions`:
 
 ```yaml
 - setup-postgres:
@@ -97,6 +96,15 @@ when listed in `extensions`:
       version: "17"
       extensions: pg_partman
 ```
+
+| Spec | Version | PostgreSQL |
+|---|---|---|
+| `pg_partman`, `pg_partman@5` | 5.5.1 | 14 and later |
+| `pg_partman@4` | 4.7.4 | 11 and later |
+
+pg_partman 5.0 changed its API (for example, `create_parent` no longer takes `'native'` or
+interval names like `'daily'`), so code written for 4.x needs `pg_partman@4`. Images such as
+`cimg/postgres` ship 4.x.
 
 It's pg_partman's SQL only, without its optional background worker, so call
 `partman.run_maintenance()` yourself when a test needs new partitions. `pg_cron`, PostGIS and
