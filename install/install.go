@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -149,7 +150,51 @@ func activate(b Build, installDir string) error {
 	if b.muslArch() == "" {
 		return nil
 	}
+	// A cache restore recreates the tree with whatever umask it ran under.
+	if err := makeReadable(installDir, b.Dir(installDir)); err != nil {
+		return err
+	}
 	return musl.Install(b.loaderPath(b.Dir(installDir)), b.muslArch())
+}
+
+// makeReadable lets other users enter installDir and read the build in it,
+// adding permission bits and never removing any: as root, the server runs as
+// a user of its own.
+func makeReadable(installDir, buildDir string) error {
+	if err := addPerm(installDir, 0o055); err != nil {
+		return err
+	}
+	return filepath.WalkDir(buildDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			return addPerm(path, 0o055)
+		case d.Type().IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			bits := os.FileMode(0o044)
+			if info.Mode().Perm()&0o100 != 0 {
+				bits |= 0o011
+			}
+			return addPerm(path, bits)
+		}
+		return nil
+	})
+}
+
+func addPerm(path string, bits os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&bits == bits {
+		return nil
+	}
+	return os.Chmod(path, info.Mode().Perm()|bits)
 }
 
 // cacheKey names the cache entry for b. The v1 leaves room to change what's
@@ -166,7 +211,7 @@ func cacheKey(b Build, nonce string) string {
 // unpacks it to b.Dir(installDir).
 func Install(ctx context.Context, b Build, installDir string) error {
 	fmt.Fprintf(os.Stderr, "setup-postgres: downloading %s\n", b.URL())
-	if err := os.MkdirAll(installDir, 0o750); err != nil {
+	if err := makeInstallDir(installDir); err != nil {
 		return err
 	}
 	want, err := fetchChecksum(ctx, b.URL()+".sha256")
@@ -241,6 +286,19 @@ func prepareMusl(ctx context.Context, b Build, dir string) error {
 
 // fetchLoader is musl.Fetch, swapped out by tests that serve a fake build.
 var fetchLoader = musl.Fetch
+
+// makeInstallDir creates installDir readable by everyone, whatever the umask:
+// as root, the server runs as a user of its own, which has to reach the
+// build inside it. A directory that already exists is left as it is.
+func makeInstallDir(installDir string) error {
+	if _, err := os.Stat(installDir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(installDir, 0o755); err != nil { //nolint:gosec // see above
+		return err
+	}
+	return os.Chmod(installDir, 0o755) //nolint:gosec // see above
+}
 
 // fetchChecksum reads a sha256sum-style file: the hex digest, then the name.
 func fetchChecksum(ctx context.Context, url string) (string, error) {

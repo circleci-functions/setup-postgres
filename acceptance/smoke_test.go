@@ -144,17 +144,16 @@ func TestAcceptance_FailingSeedFailsTheStep(t *testing.T) {
 	assert.Assert(t, strings.Contains(out, "missing_table"), out)
 }
 
-// installRoot returns the directory to install into. As root, the server
-// runs as a user of its own, which can't enter the test's private temp dirs,
-// so it gets one under /opt, as the function's own default does.
+// installRoot returns the directory to install into. As root it is the
+// function's own default, which it has to create readable by the server's
+// user; the test's private temp dirs could never be.
 func installRoot(t *testing.T, sandboxDir string) string {
 	t.Helper()
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return sandboxDir
 	}
-	dir, err := os.MkdirTemp("/opt", "setup-postgres-acceptance-")
-	assert.NilError(t, err)
-	assert.NilError(t, os.Chmod(dir, 0o755)) //nolint:gosec // the server's user has to read it
+	const dir = "/opt/setup-postgres"
+	assert.NilError(t, os.RemoveAll(dir))
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
