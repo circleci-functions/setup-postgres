@@ -122,15 +122,20 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 	if c.PGEnv {
 		maps.Copy(env, opts.Env())
 	}
-	if err := bashenv.ExportEnvVars(env); err != nil {
+	kept, err := exportUnlessSet(env)
+	if err != nil {
 		return fmt.Errorf("export %s: %w", c.EnvVar, err)
 	}
 	if err := c.linkClientTools(build, installDir); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s is up; exported %s\n",
+	fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s is up; exported %s, unless a later step already has them\n",
 		build.Version.PostgreSQL(), strings.Join(slices.Sorted(maps.Keys(env)), ", "))
+	if len(kept) > 0 {
+		fmt.Fprintf(os.Stderr, "setup-postgres: %s already set, so later steps keep their own value; set env-var to export the URL under another name\n",
+			strings.Join(kept, ", "))
+	}
 	return nil
 }
 
