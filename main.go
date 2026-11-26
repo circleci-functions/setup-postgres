@@ -31,6 +31,7 @@ import (
 	"github.com/circleci-functions/toolkit/pathlink"
 	"github.com/circleci-functions/toolkit/sdk"
 
+	"github.com/circleci-functions/setup-postgres/extensions"
 	"github.com/circleci-functions/setup-postgres/install"
 	"github.com/circleci-functions/setup-postgres/pgversion"
 	"github.com/circleci-functions/setup-postgres/server"
@@ -41,17 +42,18 @@ import (
 var clientTools = []string{"psql", "pg_dump", "pg_dumpall", "pg_restore", "pg_isready", "createdb", "dropdb"}
 
 type cli struct {
-	Version  string `help:"PostgreSQL version: a major (\"17\"), a minor (\"17.6\"), or empty for the newest release. Quote it, so YAML keeps it a string." default:"" example:"17"`
-	Port     int    `help:"TCP port to listen on, on 127.0.0.1." default:"5432"`
-	User     string `help:"Name of the superuser to create." default:"postgres"`
-	Password string `help:"Password for the superuser. Set it to an empty string for no password at all: every local connection is then trusted, as with POSTGRES_HOST_AUTH_METHOD=trust." default:"postgres"`
-	Database string `help:"Database to create, and to connect to in the exported URL." default:"postgres" example:"app_test"`
-	Seed     string `help:"SQL files to run against the database once it is up, in order, comma- or newline-separated. Run with psql, which stops at the first error." default:"" example:"db/schema.sql,db/seed.sql"`
-	Settings string `help:"Server settings as name=value, comma- or newline-separated, e.g. max_connections=200. fsync, synchronous_commit and full_page_writes are off unless set here." default:""`
-	EnvVar   string `name:"env-var" help:"Name of the environment variable the connection URL is exported as." default:"DATABASE_URL"`
-	PGEnv    bool   `name:"pg-env" help:"Also export PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE, so psql and libpq-based clients connect with no arguments. Off by default: they change the defaults for every client in the job." default:"false"`
-	Timeout  string `help:"How long to wait for the server to accept connections, e.g. 60s or 2m." default:"60s"`
-	Cache    bool   `help:"Cache the downloaded PostgreSQL build in the job cache." default:"true"`
+	Version    string `help:"PostgreSQL version: a major (\"17\"), a minor (\"17.6\"), or empty for the newest release. Quote it, so YAML keeps it a string." default:"" example:"17"`
+	Port       int    `help:"TCP port to listen on, on 127.0.0.1." default:"5432"`
+	User       string `help:"Name of the superuser to create." default:"postgres"`
+	Password   string `help:"Password for the superuser. Set it to an empty string for no password at all: every local connection is then trusted, as with POSTGRES_HOST_AUTH_METHOD=trust." default:"postgres"`
+	Database   string `help:"Database to create, and to connect to in the exported URL." default:"postgres" example:"app_test"`
+	Seed       string `help:"SQL files to run against the database once it is up, in order, comma- or newline-separated. Run with psql, which stops at the first error." default:"" example:"db/schema.sql,db/seed.sql"`
+	Extensions string `help:"Extensions to make available to CREATE EXTENSION, comma- or newline-separated. PostgreSQL's contrib extensions (pgcrypto, uuid-ossp, pg_trgm and the rest) always are; pg_partman needs listing here." default:"" example:"pg_partman"`
+	Settings   string `help:"Server settings as name=value, comma- or newline-separated, e.g. max_connections=200. fsync, synchronous_commit and full_page_writes are off unless set here." default:""`
+	EnvVar     string `name:"env-var" help:"Name of the environment variable the connection URL is exported as." default:"DATABASE_URL"`
+	PGEnv      bool   `name:"pg-env" help:"Also export PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE, so psql and libpq-based clients connect with no arguments. Off by default: they change the defaults for every client in the job." default:"false"`
+	Timeout    string `help:"How long to wait for the server to accept connections, e.g. 60s or 2m." default:"60s"`
+	Cache      bool   `help:"Cache the downloaded PostgreSQL build in the job cache." default:"true"`
 
 	InstallDir  string `name:"install-dir" help:"Directory to unpack PostgreSQL and keep the server's data in. Defaults to ~/.cache/setup-postgres, or /opt/setup-postgres as root, so the server's own user can read it." default:""`
 	DownloadURL string `name:"download-url" help:"GitHub repository publishing the PostgreSQL builds, for a fork or mirror. Defaults to github.com/theseus-rs/postgresql-binaries." default:""`
@@ -62,24 +64,9 @@ type cli struct {
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
-	timeout, err := parseTimeout(c.Timeout)
+	timeout, settings, err := c.check()
 	if err != nil {
 		return err
-	}
-	settings, err := server.ParseSettings(c.Settings)
-	if err != nil {
-		return err
-	}
-	if !envVarName.MatchString(c.EnvVar) {
-		return fmt.Errorf("env-var %q is not a variable name", c.EnvVar)
-	}
-	if c.User == "" || c.Database == "" {
-		return errors.New("user and database must not be empty")
-	}
-	// Checked first, since exporting is the point: without it, a server
-	// would start that no later step could find.
-	if os.Getenv("BASH_ENV") == "" {
-		return bashenv.ErrNoBashEnv
 	}
 
 	build, err := c.build(ctx)
@@ -110,6 +97,10 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 	sdk.LogCacheErr("register log upload", client.AtTeardown().OnFail().StoreArtifacts(ctx,
 		opts.LogFile(), "setup-postgres/postgres-"+strconv.Itoa(c.Port)+".log"))
 
+	if err := extensions.Install(build.Dir(installDir), build.Version.Major, splitList(c.Extensions)); err != nil {
+		return err
+	}
+
 	fmt.Fprintf(os.Stderr, "setup-postgres: starting PostgreSQL %s on %s:%d\n", build.Version.PostgreSQL(), server.Host, c.Port)
 	if err := server.Start(ctx, opts); err != nil {
 		return err
@@ -137,6 +128,31 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 			strings.Join(kept, ", "))
 	}
 	return nil
+}
+
+// check rejects bad flags before anything is downloaded, and returns the
+// timeout and settings they spell.
+func (c *cli) check() (time.Duration, []server.Setting, error) {
+	timeout, err := parseTimeout(c.Timeout)
+	if err != nil {
+		return 0, nil, err
+	}
+	settings, err := server.ParseSettings(c.Settings)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !envVarName.MatchString(c.EnvVar) {
+		return 0, nil, fmt.Errorf("env-var %q is not a variable name", c.EnvVar)
+	}
+	if c.User == "" || c.Database == "" {
+		return 0, nil, errors.New("user and database must not be empty")
+	}
+	// Exporting is the point: without it, a server would start that no later
+	// step could find.
+	if os.Getenv("BASH_ENV") == "" {
+		return 0, nil, bashenv.ErrNoBashEnv
+	}
+	return timeout, settings, nil
 }
 
 // build resolves --version against the builds published for this platform.

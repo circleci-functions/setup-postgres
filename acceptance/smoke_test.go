@@ -35,7 +35,10 @@ func TestAcceptance_Smoke(t *testing.T) {
 	seed := filepath.Join(dir, "seed.sql")
 	assert.NilError(t, os.WriteFile(seed, []byte(
 		"create table users (id int primary key, name text);\n"+
-			"insert into users values (1, 'ada'), (2, 'grace');\n"), 0o600))
+			"insert into users values (1, 'ada'), (2, 'grace');\n"+
+			"create schema partman;\n"+
+			"create extension pg_partman schema partman;\n"+
+			"create extension pgcrypto;\n"), 0o600))
 
 	port := freePort(t)
 	installDir := installRoot(t, s.InstallDir)
@@ -47,6 +50,7 @@ func TestAcceptance_Smoke(t *testing.T) {
 		"--database", "app_test",
 		"--seed", seed,
 		"--settings", "max_connections=42",
+		"--extensions", "pg_partman,pgcrypto",
 		"--pg-env",
 		"--install-dir", installDir,
 		"--bin-dir", s.BinDir,
@@ -69,6 +73,11 @@ func TestAcceptance_Smoke(t *testing.T) {
 	t.Run("ServesTheSeededDatabase", func(t *testing.T) {
 		got := query(t, installDir, vars, "select count(*) || ' ' || current_setting('max_connections') || ' ' || current_setting('fsync') || ' ' || current_setting('server_version') from users")
 		assert.Assert(t, strings.HasPrefix(got, "2 42 off "+wantVersion), "got %q, want PostgreSQL %s", got, wantVersion)
+	})
+
+	t.Run("InstallsTheExtensions", func(t *testing.T) {
+		got := query(t, installDir, vars, "select string_agg(extname, ',' order by extname) from pg_extension where extname <> 'plpgsql'")
+		assert.Equal(t, got, "pg_partman,pgcrypto")
 	})
 
 	t.Run("ConnectsWithTheURL", func(t *testing.T) {
