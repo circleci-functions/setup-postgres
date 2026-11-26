@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/circleci-functions/toolkit/bashenv"
 	"gotest.tools/v3/assert"
 )
 
@@ -57,8 +57,7 @@ func TestAcceptance_Smoke(t *testing.T) {
 	assert.Assert(t, m != nil, "expected the resolved build in: %s", out)
 	wantVersion := m[1] + "." + m[2]
 
-	vars, err := bashenv.Vars(s.BashEnv, map[string]string{})
-	assert.NilError(t, err)
+	vars := laterStepVars(t, s.BashEnv, nil, "DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE")
 
 	t.Run("ExportsTheConnection", func(t *testing.T) {
 		assert.Equal(t, vars["DATABASE_URL"], "postgresql://postgres:postgres@127.0.0.1:"+strconv.Itoa(port)+"/app_test")
@@ -75,6 +74,12 @@ func TestAcceptance_Smoke(t *testing.T) {
 	t.Run("ConnectsWithTheURL", func(t *testing.T) {
 		got := queryURL(t, installDir, vars["DATABASE_URL"], "select current_database()")
 		assert.Equal(t, got, "app_test")
+	})
+
+	t.Run("KeepsTheStepsOwnValue", func(t *testing.T) {
+		const theirs = "jdbc:postgresql://localhost:5432/app_test"
+		got := laterStepVars(t, s.BashEnv, []string{"DATABASE_URL=" + theirs}, "DATABASE_URL")
+		assert.Equal(t, got["DATABASE_URL"], theirs)
 	})
 
 	t.Run("LinksTheClientTools", func(t *testing.T) {
@@ -97,8 +102,7 @@ func TestAcceptance_Smoke(t *testing.T) {
 		assert.NilError(t, err, "got: %s", out)
 		assert.Assert(t, strings.Contains(out, "already installed"), "expected the build to be reused, got: %s", out)
 
-		vars, err := bashenv.Vars(s.BashEnv, map[string]string{})
-		assert.NilError(t, err)
+		vars := laterStepVars(t, s.BashEnv, nil, "DATABASE_URL", "OTHER_DATABASE_URL", "PGPORT")
 		assert.Equal(t, queryURL(t, installDir, vars["OTHER_DATABASE_URL"], "select 1"), "1")
 		// Without --pg-env it leaves the first server's PG* alone.
 		assert.Equal(t, vars["PGPORT"], strconv.Itoa(port))
@@ -159,6 +163,34 @@ func installRoot(t *testing.T, sandboxDir string) string {
 	assert.NilError(t, os.RemoveAll(dir))
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
+}
+
+// laterStepVars sources bashEnv in a fresh shell, as a later step's shell
+// does, with stepEnv as that step's own environment, and returns names'
+// values there. It uses sh, not bash: some images, such as Alpine, have
+// only sh, and what the function writes has to work there too.
+func laterStepVars(t *testing.T, bashEnv string, stepEnv []string, names ...string) map[string]string {
+	t.Helper()
+	script := `f="$SETUP_POSTGRES_BASH_ENV"
+if command -v cygpath >/dev/null 2>&1; then f="$(cygpath -u "$f")"; fi
+. "$f"
+for n in "$@"; do eval "v=\${$n-}"; printf '%s=%s\n' "$n" "$v"; done`
+	cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", script, "sh"}, names...)...)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(names, name) && name != "BASH_ENV" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(append(cmd.Env, "SETUP_POSTGRES_BASH_ENV="+bashEnv), stepEnv...)
+	out, err := cmd.CombinedOutput()
+	assert.NilError(t, err, "bash: %s", out)
+	vars := map[string]string{}
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\r\n"), "\n") {
+		k, v, _ := strings.Cut(strings.TrimRight(line, "\r"), "=")
+		vars[k] = v
+	}
+	return vars
 }
 
 func freePort(t *testing.T) int {

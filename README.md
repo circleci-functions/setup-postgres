@@ -31,6 +31,10 @@ Later steps get:
 | `DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5432/app_test` |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | With `pg-env: true` only: the same connection, so `psql` and libpq-based drivers need no arguments |
 
+A variable a later step already has is never replaced: one the job, that step's own
+`environment:`, or an earlier step set keeps its value. So a job that sets `DATABASE_URL` to a
+JDBC URL keeps it; set `env-var` to get this one under another name.
+
 `psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`, `createdb` and `dropdb` are on
 `PATH`, matching the server's version.
 
