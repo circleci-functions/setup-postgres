@@ -10,11 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,7 @@ type cli struct {
 	Seed     string `help:"SQL files to run against the database once it is up, in order, comma- or newline-separated. Run with psql, which stops at the first error." default:"" example:"db/schema.sql,db/seed.sql"`
 	Settings string `help:"Server settings as name=value, comma- or newline-separated, e.g. max_connections=200. fsync, synchronous_commit and full_page_writes are off unless set here." default:""`
 	EnvVar   string `name:"env-var" help:"Name of the environment variable the connection URL is exported as." default:"DATABASE_URL"`
+	PGEnv    bool   `name:"pg-env" help:"Also export PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE, so psql and libpq-based clients connect with no arguments. Off by default: they change the defaults for every client in the job." default:"false"`
 	Timeout  string `help:"How long to wait for the server to accept connections, e.g. 60s or 2m." default:"60s"`
 	Cache    bool   `help:"Cache the downloaded PostgreSQL build in the job cache." default:"true"`
 
@@ -115,8 +118,10 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 
-	env := opts.Env()
-	env[c.EnvVar] = opts.URL()
+	env := map[string]string{c.EnvVar: opts.URL()}
+	if c.PGEnv {
+		maps.Copy(env, opts.Env())
+	}
 	if err := bashenv.ExportEnvVars(env); err != nil {
 		return fmt.Errorf("export %s: %w", c.EnvVar, err)
 	}
@@ -124,8 +129,8 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s is up; exported %s, PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE\n",
-		build.Version.PostgreSQL(), c.EnvVar)
+	fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s is up; exported %s\n",
+		build.Version.PostgreSQL(), strings.Join(slices.Sorted(maps.Keys(env)), ", "))
 	return nil
 }
 

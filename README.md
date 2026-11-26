@@ -29,7 +29,7 @@ Later steps get:
 | Variable | Value |
 |---|---|
 | `DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5432/app_test` |
-| `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | The same connection, so `psql` and most drivers need no arguments |
+| `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | With `pg-env: true` only: the same connection, so `psql` and libpq-based drivers need no arguments |
 
 `psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`, `createdb` and `dropdb` are on
 `PATH`, matching the server's version.
@@ -46,6 +46,7 @@ Later steps get:
 | `seed` | | SQL files to run once the server is up, in order, comma- or newline-separated. Each runs with `psql -v ON_ERROR_STOP=1`, so the step fails at the first error. `psql` meta-commands such as `\copy` work. |
 | `settings` | | Server settings as `name=value`, comma- or newline-separated, e.g. `max_connections=200`. |
 | `env-var` | `DATABASE_URL` | Name of the variable the URL is exported as. |
+| `pg-env` | `false` | Also export the `PG*` variables. They change the defaults for every libpq client in the job, so they're off unless asked for. |
 | `timeout` | `60s` | How long to wait for the server to accept connections. |
 | `cache` | `true` | Keep the PostgreSQL download in the job cache. |
 | `install-dir` | `~/.cache/setup-postgres` | Where PostgreSQL is unpacked and the server keeps its data. As root, `/opt/setup-postgres`. |
@@ -59,7 +60,8 @@ with `settings`, e.g. `settings: fsync=on`.
 
 ### More than one server
 
-Give each one its own port and URL variable. The `PG*` variables describe whichever started last.
+Give each one its own port and URL variable. If you use `pg-env`, set it on one server only:
+the `PG*` variables describe whichever exported them last.
 
 ```yaml
 - setup-postgres:

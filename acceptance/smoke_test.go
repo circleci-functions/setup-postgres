@@ -47,6 +47,7 @@ func TestAcceptance_Smoke(t *testing.T) {
 		"--database", "app_test",
 		"--seed", seed,
 		"--settings", "max_connections=42",
+		"--pg-env",
 		"--install-dir", installDir,
 		"--bin-dir", s.BinDir,
 		"--cache-nonce", s.CacheKeyNonce,
@@ -99,6 +100,8 @@ func TestAcceptance_Smoke(t *testing.T) {
 		vars, err := bashenv.Vars(s.BashEnv, map[string]string{})
 		assert.NilError(t, err)
 		assert.Equal(t, queryURL(t, installDir, vars["OTHER_DATABASE_URL"], "select 1"), "1")
+		// Without --pg-env it leaves the first server's PG* alone.
+		assert.Equal(t, vars["PGPORT"], strconv.Itoa(port))
 		assert.Equal(t, queryURL(t, installDir, vars["DATABASE_URL"], "select count(*) from users"), "2")
 	})
 
