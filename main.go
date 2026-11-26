@@ -48,7 +48,7 @@ type cli struct {
 	Password   string `help:"Password for the superuser. Set it to an empty string for no password at all: every local connection is then trusted, as with POSTGRES_HOST_AUTH_METHOD=trust." default:"postgres"`
 	Database   string `help:"Database to create, and to connect to in the exported URL." default:"postgres" example:"app_test"`
 	Seed       string `help:"SQL files to run against the database once it is up, in order, comma- or newline-separated. Run with psql, which stops at the first error." default:"" example:"db/schema.sql,db/seed.sql"`
-	Extensions string `help:"Extensions to make available to CREATE EXTENSION, comma- or newline-separated. PostgreSQL's contrib extensions (pgcrypto, uuid-ossp, pg_trgm and the rest) always are; pg_partman needs listing here." default:"" example:"pg_partman"`
+	Extensions string `help:"Extensions to make available to CREATE EXTENSION, comma- or newline-separated. PostgreSQL's contrib extensions (pgcrypto, uuid-ossp, pg_trgm and the rest) always are; pg_partman needs listing here, as pg_partman (5.x) or pg_partman@4 for its 4.x API." default:"" example:"pg_partman"`
 	Settings   string `help:"Server settings as name=value, comma- or newline-separated, e.g. max_connections=200. fsync, synchronous_commit and full_page_writes are off unless set here." default:""`
 	EnvVar     string `name:"env-var" help:"Name of the environment variable the connection URL is exported as." default:"DATABASE_URL"`
 	PGEnv      bool   `name:"pg-env" help:"Also export PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE, so psql and libpq-based clients connect with no arguments. Off by default: they change the defaults for every client in the job." default:"false"`

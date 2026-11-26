@@ -125,9 +125,10 @@ tasks:
 
   update-pg-partman:
     desc: >-
-      Rebuild the bundled pg_partman from an upstream release (VERSION, e.g.
-      5.5.1), the way its Makefile does with NO_BGW=1: the SQL scripts only,
-      without the optional background worker.
+      Bundle pg_partman VERSION (e.g. 5.5.1) from its upstream release, built
+      the way its Makefile does with NO_BGW=1: the SQL scripts only, without
+      the optional background worker. Each version goes in a directory of its
+      own; remove one to stop bundling it.
     requires:
       vars: [VERSION]
     cmds:
@@ -138,8 +139,8 @@ tasks:
         curl -fsSL "https://github.com/pgpartman/pg_partman/archive/refs/tags/v{{.VERSION}}.tar.gz" \
           | tar xz -C "$tmp" --strip-components 1
         grep -q "default_version = '{{.VERSION}}'" "$tmp/pg_partman.control"
-        dest=extensions/pg_partman
-        rm -f "$dest"/*.sql
+        dest=extensions/pg_partman/{{.VERSION}}
+        rm -rf "$dest" && mkdir -p "$dest"
         # The Makefile's $(wildcard ...) order: each directory in turn, its
         # files sorted bytewise.
         for d in types tables functions procedures; do
