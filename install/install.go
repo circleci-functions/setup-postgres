@@ -33,7 +33,8 @@ const DefaultRepoURL = "https://github.com/theseus-rs/postgresql-binaries"
 
 // completeMarker is written once a build is fully unpacked, so a half-finished
 // unpack is never mistaken for an install.
-const completeMarker = ".setup-postgres-complete"
+// Its name changes with cacheKey's version, for the same reason.
+const completeMarker = ".setup-postgres-complete-v2"
 
 // Target returns the build's platform name (a Rust target triple). On Linux
 // it is always the musl build: the glibc ones need a newer glibc than many
@@ -198,10 +199,11 @@ func addPerm(path string, bits os.FileMode) error {
 	return os.Chmod(path, info.Mode().Perm()|bits)
 }
 
-// cacheKey names the cache entry for b. The v1 leaves room to change what's
-// cached without colliding with old entries.
+// cacheKey names the cache entry for b. The version changes whenever what's
+// unpacked changes, so an older, different tree is never restored: v2 holds
+// the hard links v1 left out.
 func cacheKey(b Build, nonce string) string {
-	key := fmt.Sprintf("setup-postgres-v1-%s-%s", sdk.OSArch(), b.name())
+	key := fmt.Sprintf("setup-postgres-v2-%s-%s", sdk.OSArch(), b.name())
 	if nonce != "" {
 		key += "-" + nonce
 	}
