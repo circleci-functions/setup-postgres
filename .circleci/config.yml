@@ -33,7 +33,7 @@ executors:
   # musl rather than glibc, as root, with BusyBox's adduser.
   alpine:
     docker:
-      - image: alpine:3.22
+      - image: alpine:3.24
   machine:
     machine:
       image: ubuntu-2404:current
