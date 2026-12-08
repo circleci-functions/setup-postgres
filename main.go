@@ -121,6 +121,10 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 
+	if err := setOutputs(ctx, client, opts); err != nil {
+		return err
+	}
+
 	fmt.Fprintf(os.Stderr, "setup-postgres: PostgreSQL %s is up; exported %s, unless a later step already has them\n",
 		build.Version.PostgreSQL(), strings.Join(slices.Sorted(maps.Keys(env)), ", "))
 	if len(kept) > 0 {
@@ -269,7 +273,7 @@ func run(ctx context.Context, client *sdk.Client) error {
 		kong.Name("setup-postgres"),
 		kong.Description("Start a PostgreSQL server for later steps in the job: install the version asked for, wait until it accepts connections, run seed files, and export DATABASE_URL. Use this function instead of a PostgreSQL service container when the job needs to pick the version or seed it."),
 		kong.UsageOnError(),
-		functionyaml.Embed(),
+		functionyaml.Embed(outputs...),
 	)
 	kCtx.BindTo(ctx, (*context.Context)(nil))
 	kCtx.Bind(client)

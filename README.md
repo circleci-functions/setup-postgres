@@ -38,6 +38,27 @@ JDBC URL keeps it; set `env-var` to get this one under another name.
 `psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`, `createdb` and `dropdb` are on
 `PATH`, matching the server's version.
 
+## Outputs
+
+A step with an `id` hands these to later steps in the job. Unlike the variables above, they
+always describe this server, even when the job already had a `DATABASE_URL`.
+
+| Output | Type | Value |
+|---|---|---|
+| `database-url` | string | The connection URL, the same value exported as `DATABASE_URL` (or the `env-var` name). It holds the password, so it is a secret. |
+| `host` | string | `127.0.0.1` |
+| `port` | int | The `port` the server listens on. |
+| `user` | string | The superuser. |
+| `database` | string | The database that was created. |
+
+```yaml
+- setup-postgres:
+    id: db
+    with:
+      version: "17"
+- run: ./migrate --url '${{ steps.db.outputs.database-url }}'
+```
+
 ## Flags
 
 | Flag | Default | Description |
