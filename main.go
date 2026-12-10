@@ -121,7 +121,7 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 
-	if err := setOutputs(ctx, client, opts); err != nil {
+	if err := setOutputs(ctx, client, opts, build.Version.PostgreSQL()); err != nil {
 		return err
 	}
 

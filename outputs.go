@@ -21,11 +21,12 @@ var outputs = []functionyaml.Output{
 	{Name: "port", Type: "int", Description: "TCP port the server listens on."},
 	{Name: "user", Type: "string", Description: "Name of the superuser."},
 	{Name: "database", Type: "string", Description: "Name of the database that was created."},
+	{Name: "version", Type: "string", Description: "Exact PostgreSQL version of the server that was started, such as 17.2, not the major version that was asked for."},
 }
 
 // setOutputs sets the outputs that describe the running server. A run outside
 // a job, or from a run step, is not an error.
-func setOutputs(ctx context.Context, client *sdk.Client, opts server.Options) error {
+func setOutputs(ctx context.Context, client *sdk.Client, opts server.Options, version string) error {
 	values := []struct {
 		name  string
 		value any
@@ -35,6 +36,7 @@ func setOutputs(ctx context.Context, client *sdk.Client, opts server.Options) er
 		{"port", opts.Port},
 		{"user", opts.User},
 		{"database", opts.Database},
+		{"version", version},
 	}
 	for _, v := range values {
 		if err := setOutput(ctx, client, v.name, v.value); err != nil {

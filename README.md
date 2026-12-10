@@ -50,6 +50,7 @@ always describe this server, even when the job already had a `DATABASE_URL`.
 | `port` | int | The `port` the server listens on. |
 | `user` | string | The superuser. |
 | `database` | string | The database that was created. |
+| `version` | string | The exact PostgreSQL version that was started, such as `17.2`, not the major version `version` asked for. |
 
 ```yaml
 - setup-postgres:
