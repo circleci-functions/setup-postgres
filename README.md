@@ -56,8 +56,18 @@ always describe this server, even when the job already had a `DATABASE_URL`.
     id: db
     with:
       version: "17"
-- run: ./migrate --url '${{ steps.db.outputs.database-url }}'
+- run: ./migrate --url "${{ steps.db.outputs.database-url }}"
 ```
+
+Outputs can be read in a `run` step's `command`, but not in `environment:`. To give one command the URL
+as a variable, set it in the command:
+
+```yaml
+- run: DATABASE_URL="${{ steps.db.outputs.database-url }}" npm test
+```
+
+Rather than repeating the user, password and database in a `DATABASE_URL` under `environment:`, rely on
+the variable setup-postgres exports for the later steps in the job, and set `env-var` to name it.
 
 ## Flags
 
