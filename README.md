@@ -6,7 +6,7 @@ exports `DATABASE_URL`.
 
 ```yaml
 functions:
-  setup-postgres: github.com/circleci-functions/setup-postgres@v0.1.0
+  setup-postgres: github.com/circleci-functions/setup-postgres@v0.4.0
 
 jobs:
   test:
