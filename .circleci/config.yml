@@ -29,7 +29,7 @@ executors:
   # A bare image: root, which PostgreSQL refuses, and no CA certificates.
   root:
     docker:
-      - image: ubuntu:22.04
+      - image: ubuntu:26.04
   # musl rather than glibc, as root, with BusyBox's adduser.
   alpine:
     docker:
