@@ -20,7 +20,7 @@ parameters:
 executors:
   go:
     docker:
-      - image: cimg/go:1.26
+      - image: cimg/go:1.27
   # Ubuntu 20.04: an older glibc than PostgreSQL's glibc builds need, running
   # as a user of its own, with no PostgreSQL and no Go.
   base:
